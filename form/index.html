@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<!-- Privacy lock: the browser refuses any request that isn't to this site, so
+     neither the video nor anything measured from it can be sent elsewhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src blob:; connect-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Form check - Push</title>
+<meta name="theme-color" content="#0f0f14">
+<link rel="manifest" href="../manifest.json">
+<link rel="stylesheet" href="form.css?v=1798545156">
+</head>
+<body>
+<main>
+  <header>
+    <a class="brand" href="../index.html" aria-label="Back to Push">PUSH<span>.</span></a>
+    <span class="where">Form check</span>
+  </header>
+
+  <section id="intro">
+    <h1>Dumbbell curl</h1>
+    <p class="lead">Pick a video of one set. It's analysed on this phone and never uploaded.</p>
+    <svg class="setup" viewBox="0 0 320 150" role="img" aria-label="Seen from above: you face forward and the phone sits about two metres to your side, level with your shoulder">
+      <path class="ray" d="M262 80L112 38M262 80L112 122"/>
+      <path class="face" d="M78 44V16M70 25l8-10 8 10"/>
+      <text x="94" y="22">You face this way</text>
+      <rect class="shoulders" x="42" y="68" width="72" height="24" rx="12"/>
+      <path class="arm" d="M104 78V52"/><path class="bell" d="M94 49H114"/>
+      <circle cx="78" cy="78" r="14"/>
+      <rect class="cam" x="264" y="62" width="9" height="36" rx="3"/>
+      <text x="268" y="118" text-anchor="middle">Phone</text>
+      <text x="188" y="84" text-anchor="middle">about 2 m</text>
+      <text x="78" y="146" text-anchor="middle">Seen from above</text>
+    </svg>
+    <ul class="how">
+      <li>Phone upright and still, at waist height, square to your side.</li>
+      <li>Head to knees in shot. Working arm nearest the phone.</li>
+      <li>Fitted sleeves, good light, nobody else in frame.</li>
+      <li>Normal video, not slow-mo.</li>
+    </ul>
+  </section>
+
+  <label class="pick" id="pickLabel" for="file"><span id="pickText">Choose or record a video</span></label>
+  <input type="file" id="file" accept="video/*">
+  <p class="error" id="error" role="alert" hidden></p>
+
+  <section id="work" hidden>
+    <div class="stage" id="stage">
+      <video id="video" muted playsinline preload="auto"></video>
+      <canvas id="overlay"></canvas>
+      <button id="resume" hidden>Tap to continue</button>
+    </div>
+
+    <div id="progress" hidden>
+      <div class="bar"><i id="bar"></i></div>
+      <p><span id="status" role="status">Loading</span><button id="cancel" class="quiet">Cancel</button></p>
+    </div>
+
+    <div id="player" hidden>
+      <div class="controls">
+        <button id="play">Play</button>
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position in video">
+        <button id="speed" aria-label="Playback speed">1×</button>
+      </div>
+      <dl class="angles" id="angles"></dl>
+    </div>
+  </section>
+
+  <section id="results" hidden>
+    <div class="headline">
+      <div><b id="count"></b><span id="countLabel">reps</span></div>
+      <div><b id="score"></b><span id="scoreLabel">score out of 100</span></div>
+    </div>
+    <ul class="warnings" id="warnings"></ul>
+    <section id="tipsBox"><h2>What to work on</h2><ol id="tips"></ol><p id="goods"></p></section>
+    <section id="unclearBox"><h2>Too close to call</h2><ul id="unclear"></ul></section>
+    <section id="chartBox">
+      <h2>Elbow angle through the set</h2>
+      <p class="sub">The shaded band is the tracking error. Tap to jump there.</p>
+      <div class="chart" id="chart"></div>
+      <p class="sub" id="readout"></p>
+    </section>
+    <section id="repBox"><h2>Rep by rep</h2><div id="reps"></div></section>
+    <fieldset class="side"><legend>Arm being read</legend>
+      <label><input type="radio" name="side" value="L"><span>Left</span></label>
+      <label><input type="radio" name="side" value="R"><span>Right</span></label>
+    </fieldset>
+  </section>
+
+  <details>
+    <summary>How accurate is this?</summary>
+    <p>It estimates your joints from a flat video. One published benchmark put this tracker's joint angles about 9–10° out on average, and some elbow studies found worse. So an elbow reading here is never shown as better than ±10°. That's a typical error, not a guaranteed limit.</p>
+    <p>There's no published figure for torso and upper-arm angles in a curl. Those margins are worked out from the same joint error, so treat them as estimates.</p>
+    <p>Margins widen if you're off side-on, small in the frame, or a joint is hidden. The dumbbell often hides your wrist at the top, which is where the reading is weakest.</p>
+    <p>A check only passes or fails when the target is outside the margin. Otherwise it's marked "Too close" and the score is shown as a range.</p>
+    <table>
+      <caption>What each rep is checked for</caption>
+      <thead><tr><th>Check</th><th>Target</th><th>Points</th></tr></thead>
+      <tbody id="targets"></tbody>
+    </table>
+    <p>Targets are common coaching rules of thumb. Lowering is timed over the middle 80% of the way down. It can't see grip, wrist position, or pain. If something hurts, stop.</p>
+  </details>
+</main>
+<script type="module" src="form.js?v=1798545156"></script>
+</body>
+</html>

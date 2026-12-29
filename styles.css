@@ -141,6 +141,7 @@ body {
 
 .crave-btn { background: linear-gradient(135deg, #ff5b4a, #ff8a4a); }
 .workout-btn { background: linear-gradient(135deg, #3ad68a, #2fb8e0); }
+.form-btn { background: linear-gradient(135deg, #a9a9ff, #7f8cff); text-decoration: none; }
 
 .action-icon { font-size: 28px; }
 .action-title { font-size: 19px; font-weight: 800; }

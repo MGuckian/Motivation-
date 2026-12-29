@@ -12,7 +12,7 @@
 // always fetches the version marker uncached, and force-reloads via a
 // unique URL (so the reload can't hit a cached copy either) if it's stale.
 (function () {
-  var CURRENT_VERSION = "1789930708";
+  var CURRENT_VERSION = "1798545156";
   fetch("version.json?_=" + Date.now(), { cache: "no-store" })
     .then(function (res) { return res.json(); })
     .then(function (data) {
@@ -33,7 +33,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="styles.css?v=1789930708">
+<link rel="stylesheet" href="styles.css?v=1798545156">
 </head>
 <body>
   <div id="app">
@@ -78,6 +78,12 @@
         <span class="action-title">I need to work out</span>
         <span class="action-sub">Fire me up</span>
       </button>
+
+      <a class="action-btn form-btn" href="form/">
+        <span class="action-icon">🎥</span>
+        <span class="action-title">Check my form</span>
+        <span class="action-sub">Dumbbell curl, from a video of your set</span>
+      </a>
     </section>
 
     <section class="calendar-card">
@@ -232,6 +238,6 @@
 
   <div class="toast hidden" id="toast"></div>
 
-<script src="app.js?v=1789930708"></script>
+<script src="app.js?v=1798545156"></script>
 </body>
 </html>
