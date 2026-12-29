@@ -1,11 +1,11 @@
-import { analyse, summarise, CURL, IDX } from "./analysis.js?v=1798545156";
+import { analyse, summarise, callout, show, CURL, IDX } from "./analysis.js?v=1798545988";
 import { FilesetResolver, PoseLandmarker } from "./lib/vision_bundle.js";
 
-const VERSION = "1798545156";
+const VERSION = "1798545988";
 const $ = (id) => document.getElementById(id);
 const video = $("video"), overlay = $("overlay"), g = overlay.getContext("2d");
 const css = getComputedStyle(document.documentElement);
-const COLOR = Object.fromEntries(["good", "mark", "dim"].map((k) => [k, css.getPropertyValue("--" + k).trim()]));
+const COLOR = Object.fromEntries(["good", "mark", "lower"].map((k) => [k, css.getPropertyValue("--" + k).trim()]));
 
 let run = 0;        // bumps on every new video or cancel, so old work stops itself
 let frames = [];    // everything tracked: [{ t, lm }]
@@ -84,6 +84,9 @@ function reset(message) {
   wake = null;
   $("work").hidden = $("results").hidden = true;
   $("intro").hidden = $("pickLabel").hidden = false;
+  $("intro").after($("pickLabel"), $("heightBox"));
+  $("heightBox").hidden = false;
+  document.querySelector("main").classList.remove("wide");
   $("pickLabel").classList.remove("again");
   $("pickText").textContent = "Choose or record a video";
   $("error").hidden = !message;
@@ -97,9 +100,9 @@ async function start(file) {
   const me = run;
   const live = () => me === run;
   frames = []; result = null;
-  $("intro").hidden = $("pickLabel").hidden = true;
+  $("intro").hidden = $("pickLabel").hidden = $("heightBox").hidden = true;
   $("work").hidden = $("progress").hidden = false;
-  $("player").hidden = true;
+  $("panel").hidden = $("controls").hidden = true;
   g.clearRect(0, 0, overlay.width, overlay.height);
   step(0, "Opening video");
 
@@ -123,7 +126,7 @@ async function start(file) {
     navigator.wakeLock?.request("screen").then((w) => (live() ? (wake = w) : w.release())).catch(() => {});
     await track(tracker, live);
     if (!live()) return;
-    finish("auto");
+    finish("auto", true);
   } catch (err) {
     if (!live()) return;
     console.error(err);
@@ -215,27 +218,73 @@ async function track(tracker, live) {
   }
 }
 
-// ---------- results ----------
-function finish(side) {
-  $("progress").hidden = true;
-  $("pickLabel").hidden = false;
-  $("pickLabel").classList.add("again");
-  $("pickText").textContent = "Check another set";
-  $("results").hidden = $("player").hidden = false;
-  video.pause();
-  video.playbackRate = 1;
-  $("speed").textContent = "1×";
-  result = analyse(frames, { width: video.videoWidth, height: video.videoHeight, side });
-  video.currentTime = result.reps[0]?.top ?? 0;
-  render();
+// ---------- height ----------
+// Accepts 178, 1.78, 5'10, 5 10, 5ft 10in.
+function readHeight(text) {
+  const n = (text.match(/\d+(\.\d+)?/g) || []).map(Number);
+  if (!n.length) return null;
+  let cm = n[0];
+  if (cm < 3 && n.length === 1) cm *= 100;
+  else if (cm >= 3 && cm < 8) {
+    const [ft, dot] = text.match(/\d+(\.\d+)?/)[0].split(".");
+    cm = (Number(ft) * 12 + (n[1] ?? Number(dot || 0))) * 2.54;
+  }
+  return cm >= 120 && cm <= 230 ? cm : null;
 }
+try { $("height").value = localStorage.getItem("push_form_height") || ""; } catch {}
+$("height").addEventListener("change", () => {
+  try { localStorage.setItem("push_form_height", $("height").value); } catch {}
+  if (result) finish(result.side || "auto", false);
+});
+
+// ---------- results ----------
+let watched = 0;      // furthest point played; checks up to here are filled in
+let current = -1;     // rep on the panel
+let mode = "height";  // which chart
+let base = null;      // starting posture, for "vs start" readings
 
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const range = (s) => (!s ? "–" : s.low === s.high ? `${s.low}` : `${s.low}–${s.high}`);
-const num = (v, unit) => (unit === "s" ? v.toFixed(1) + " s" : Math.round(v) + unit);
-const reading = (c) => (c.value == null ? "No reading" : `${num(c.value, c.unit)} ±${c.unit === "s" ? num(c.err, "s") : Math.ceil(c.err) + "°"}`);
-const target = (c) => `${c.want === "min" ? "at least" : "under"} ${num(c.limit, c.unit)}`;
+const pm = (err, unit) => "±" + (unit === "s" ? err.toFixed(1) : unit === "%" ? Math.ceil(err) + "%" : Math.ceil(err) + unit);
+const reading = (v, e, unit) => (v == null ? "no reading" : `${show(v, unit)} ${pm(e, unit)}`);
+const target = (c) => `${c.want === "min" ? "at least" : "under"} ${show(c.limit, c.unit)}`;
 const VERDICT = { good: "✓ Good", fix: "✕ Fix", unclear: "≈ Too close", unseen: "– Not seen" };
+
+function finish(side, fresh) {
+  const kept = fresh ? [] : result.side === side ? result.reps.map((r) => r.counted) : [];
+  $("progress").hidden = true;
+  $("pickLabel").hidden = $("heightBox").hidden = false;
+  $("pickLabel").classList.add("again");
+  $("pickText").textContent = "Check another set";
+  $("heightSlot").append($("heightBox"), $("pickLabel"));
+  $("panel").hidden = $("controls").hidden = $("results").hidden = false;
+  document.querySelector("main").classList.add("wide");
+  result = analyse(frames, { width: video.videoWidth, height: video.videoHeight, side, heightCm: readHeight($("height").value) });
+  kept.forEach((c, i) => { if (result.reps[i]) result.reps[i].counted = c; });
+  if (!result.hasScale) $("speedBox").classList.add("none"); else $("speedBox").classList.remove("none");
+  setBase();
+  current = -1;
+  render();
+  if (fresh) {
+    watched = shown = 0;
+    video.playbackRate = 1;
+    $("speed").textContent = "1×";
+    seekTo(0);
+    if (result.reps.length) video.play().catch(() => {});
+    scrollTo(0, 0);
+  }
+  layout();
+  onTime();
+}
+
+function setBase() {
+  base = null;
+  const s = result.series, rep = result.reps[0];
+  if (!s || !rep) return;
+  let i = nearest(rep.start);
+  while (i < frames.length - 1 && (s.torso[i] == null || s.shoulderY[i] == null)) i++;
+  if (s.torso[i] != null && s.shoulderY[i] != null) base = { torso: s.torso[i], y: s.shoulderY[i], lm: frames[i].lm };
+}
 
 function render() {
   const r = result, s = r.reps.length ? summarise(r) : null;
@@ -244,95 +293,178 @@ function render() {
     "arm-hidden": "Couldn't see your arm clearly enough. Keep the working arm nearest the phone.",
     "no-curls": "No curls found on this arm. If you used the other one, switch arms below.",
   }[r.reason];
-  $("count").textContent = s ? s.count : "0";
-  $("countLabel").textContent = s?.count === 1 ? "rep" : "reps";
-  if (s?.unsure) $("countLabel").textContent += `, ${s.unsure} unsure`;
-  $("score").textContent = s ? range(s.score) : "–";
-  $("scoreLabel").textContent = s?.score ? "average score out of 100" : "no score";
-  const notes = [why, ...r.warnings].filter(Boolean);
-  $("warnings").replaceChildren(...notes.map((x) => el("li", { textContent: x })));
+  $("warnings").replaceChildren(...[why, ...r.warnings].filter(Boolean).map((x) => el("li", { textContent: x })));
+  $("livePart").hidden = $("summary").hidden = !s;
+  for (const i of document.getElementsByName("side")) i.checked = i.value === r.side;
+  if (!s) return;
 
-  $("tipsBox").hidden = !s?.count || !s.score;
-  if (s) {
-    $("tips").replaceChildren(...s.tips.map((x) => el("li", {}, x.text, el("small", { textContent: x.where }))));
-    const none = s.tips.length ? "" : s.unclear.length ? "Nothing clearly wrong, but some checks were too close to call. " : "Nothing clearly wrong. ";
-    $("goods").textContent = none + s.good.join(" ");
-  }
-  $("unclearBox").hidden = !s?.unclear.length || !s.score;
-  if (s) $("unclear").replaceChildren(...s.unclear.map((u) => el("li", {
+  $("count").textContent = s.count;
+  $("countLabel").textContent = (s.count === 1 ? "rep" : "reps") + (s.unsure ? `, ${s.unsure} unsure` : "");
+  $("score").textContent = range(s.score);
+  $("scoreLabel").textContent = s.score ? "average score out of 100" : "no score";
+  $("tipsBox").hidden = !s.score;
+  $("tips").replaceChildren(...s.tips.map((x) => el("li", {}, x.text, el("small", { textContent: x.where }))));
+  $("goods").textContent = (s.tips.length ? "" : s.unclear.length ? "Nothing clearly wrong, but some checks were too close to call. " : "Nothing clearly wrong. ") + s.good.join(" ");
+  $("unclearBox").hidden = !s.unclear.length || !s.score;
+  $("unclear").replaceChildren(...s.unclear.map((u) => el("li", {
     textContent: `${u.label}: ${u.count} of ${u.total} rep${u.total > 1 ? "s" : ""} ${u.kind === "close" ? "within the tracking error" : "couldn't be read"}.` })));
 
-  $("repBox").hidden = !r.reps.length;
-  $("reps").replaceChildren(...r.reps.map(repCard));
-  $("chartBox").hidden = !r.series;
+  $("tiles").replaceChildren(...r.reps.map((rep, i) => {
+    const b = el("button", { className: rep.counted ? "" : "off", ariaLabel: `Play rep ${i + 1}` },
+      el("small", { textContent: `rep ${i + 1}` }), el("b"), el("div", { className: "pips" }, ...rep.checks.map(() => el("i"))));
+    b.onclick = () => { stopAt = rep.end; seekTo(rep.start); video.play().catch(() => {}); };
+    return b;
+  }));
   chart();
-  for (const i of document.getElementsByName("side")) i.checked = i.value === r.side;
-  onTime();
+  drawPanel(true);
 }
 
-function repCard(rep, i) {
-  const fixes = rep.checks.filter((c) => c.verdict === "fix").map((c) => c.label);
-  const open = rep.checks.filter((c) => c.verdict === "unclear").length;
-  const note = !rep.counted ? rep.skipped || "Left out by you" : rep.unsure || (!rep.score ? "Not scored" : fixes.length ? "Fix: " + fixes.join(", ").toLowerCase() : open ? `${open} too close to call` : "All good");
-  const watch = el("button", { textContent: "Watch this rep" });
-  watch.onclick = () => {
-    stopAt = rep.end; seekTo(rep.start);
-    video.play().catch(() => {});
-    $("stage").scrollIntoView({ block: "start", behavior: "smooth" });
-  };
-  const toggle = el("button", { textContent: rep.counted ? "Not a rep" : "Count it" });
-  toggle.onclick = () => { rep.counted = !rep.counted; rep.skipped = null; render(); };
-  return el("details", { className: "rep" + (rep.counted ? "" : " off"), open: !!rep.open, ontoggle: (e) => { rep.open = e.target.open; } },
-    el("summary", {}, el("b", { textContent: `Rep ${i + 1}` }), el("span", { textContent: note }), el("strong", { textContent: rep.counted ? range(rep.score) : "–" })),
-    el("div", { className: "in" },
-      ...rep.checks.map((c) => el("div", { className: "check " + c.verdict },
-        el("div", { textContent: c.label }), el("em", { textContent: VERDICT[c.verdict] }),
-        el("small", { textContent: "Target " + target(c) }), el("small", { textContent: reading(c) }))),
-      el("div", { className: "row" }, watch, toggle)));
+// Points still possible, from the checks decided by time `t`.
+function scoreAt(rep, t) {
+  if (!rep.score) return null;
+  const sum = (v) => rep.checks.filter((c) => c.readyAt <= t && v.includes(c.verdict)).reduce((a, c) => a + c.weight, 0);
+  const high = 100 - sum(["fix"]);
+  return { low: high - sum(["unclear", "unseen"]), high };
 }
 
-for (const i of document.getElementsByName("side")) i.addEventListener("change", () => finish(i.value));
-$("targets").replaceChildren(...CURL.checks.map((c) => el("tr", {}, ...[c.label, target(c), c.weight].map((x) => el("td", { textContent: x })))));
+// ---------- live panel ----------
+const PHASES = [["bottom", "start"], ["curl", "curl"], ["squeeze", "squeeze"], ["lower", "lower"]];
+$("phases").append(...PHASES.map(([name, key]) => {
+  const b = el("button", { textContent: name });
+  b.onclick = () => { const r = result?.reps[current]; if (r) { stopAt = null; video.pause(); seekTo((key === "start" ? r.start : r.phases[key]) + 0.02); } };
+  return b;
+}));
+const ROWS = [["1", "Elbow"], ["2", "Upper arm vs torso"], ["3", "Torso lean vs start"], ["4", "Shoulder rise"], ["", "Hand vs shoulder"]];
+const rowOut = ROWS.map(([n, name]) => {
+  const dd = el("dd");
+  $("rows").append(el("div", {}, el("i", { textContent: n, className: n ? "" : "hand" }), el("dt", { textContent: name }), dd));
+  return dd;
+});
+let signature = "";
+
+function drawPanel(force) {
+  const reps = result?.reps;
+  if (!reps?.length) return;
+  let k = 0;
+  reps.forEach((r, i) => { if (r.start <= shown + 0.001) k = i; });
+  current = k;
+  const rep = reps[k], p = rep.phases;
+  const phase = shown < p.curl || shown >= p.done ? 0 : shown < p.squeeze ? 1 : shown < p.lower ? 2 : 3;
+  // Rebuild only when something visible has changed; this runs every frame.
+  const ready = reps.map((r) => r.checks.filter((c) => c.readyAt <= watched).length).join();
+  const sig = [k, phase, ready].join("|");
+  if (!force && sig === signature) return;
+  signature = sig;
+  [...$("phases").children].forEach((b, i) => { b.className = i === phase ? "on" : ""; });
+
+  reps.forEach((r, i) => {
+    const tile = $("tiles").children[i], done = watched >= r.end - 0.05, out = tile.children[1];
+    out.textContent = r.counted && done ? range(r.score) : "–";
+    out.className = out.textContent.includes("–") && out.textContent.length > 1 ? "range" : "";
+    tile.className = (i === k ? "on " : "") + (r.counted ? "" : "off");
+    [...tile.children[2].children].forEach((pip, j) => { const c = r.checks[j]; pip.className = c.readyAt <= watched ? c.verdict : ""; });
+  });
+
+  const finished = watched >= rep.end - 0.05;
+  const counted = rep.counted;
+  $("which").textContent = `side view, rep ${k + 1} of ${reps.length}` + (!counted ? ", not counted" : rep.score && !finished ? ", so far" : "");
+  $("repScore").textContent = counted ? range(finished ? rep.score : scoreAt(rep, watched)) : "–";
+  const decided = rep.checks.filter((c) => c.readyAt <= watched);
+  const say = callout(decided);
+  $("call").className = "call " + (!counted ? "" : say ? "fix" : finished && rep.score?.low === 100 ? "good" : "");
+  $("call").textContent = !counted ? rep.skipped || "Left out of the count" : say || rep.unsure && finished && rep.unsure || (!rep.score ? "Counted, not scored" : finished ? (rep.score.low === 100 ? "Clean rep" : "Nothing clearly wrong") : "Watching this rep");
+
+  $("checksTitle").textContent = `Rep ${k + 1} checks`;
+  $("checks").replaceChildren(...rep.checks.map((c) => {
+    const on = c.readyAt <= watched;
+    return el("li", { className: on ? c.verdict : "wait" }, el("i"), el("span", { textContent: c.label }), el("em", { textContent: on ? VERDICT[c.verdict] : "waiting" }),
+      ...(on ? [el("small", { textContent: "Target " + target(c) }), el("small", { textContent: reading(c.value, c.err, c.unit) })] : []));
+  }));
+
+  const by = Object.fromEntries(rep.checks.map((c) => [c.id, c]));
+  const val = (c) => (c.readyAt > watched ? "…" : reading(c.value, c.err, c.unit));
+  const first = reps[0].peak, seenTop = watched >= rep.top;
+  const change = rep.peak != null && first ? (rep.peak / first - 1) * 100 : null;
+  const nums = [["Curl time", val(by.lift)], ["Lowering time", val(by.lower)], ["Elbow at the top", val(by.squeeze)], ["Squeeze at the top", val(by.hold)],
+    ["Peak speed", !result.hasScale ? "add height" : !seenTop ? "…" : rep.peak == null ? "no reading" : `${rep.peak.toFixed(1)} m/s ±${rep.peakErr.toFixed(1)}`],
+    ["Peak speed vs rep 1", k === 0 ? "–" : !result.hasScale ? "add height" : !seenTop ? "…" : change == null ? "no reading" : Math.abs(change) <= 15 ? "about the same" : `${change > 0 ? "+" : ""}${Math.round(change / 5) * 5}% ±15`]];
+  $("numsTitle").textContent = `Rep ${k + 1} numbers`;
+  $("nums").replaceChildren(...nums.map(([a, b]) => el("div", {}, el("dt", { textContent: a }), el("dd", { textContent: b }))));
+  $("toggleRep").textContent = counted ? `Rep ${k + 1} wasn't a rep` : `Count rep ${k + 1}`;
+}
+$("toggleRep").addEventListener("click", () => { const r = result.reps[current]; r.counted = !r.counted; r.skipped = null; render(); });
+$("chartSwap").addEventListener("click", () => { mode = mode === "height" ? "elbow" : "height"; chart(); });
+for (const i of document.getElementsByName("side")) i.addEventListener("change", () => finish(i.value, false));
+$("targets").replaceChildren(...CURL.checks.map((c) => el("tr", {}, ...[c.label, c.arm ? "under about 4 cm" : target(c), c.weight].map((x) => el("td", { textContent: x })))));
 
 // ---------- chart ----------
 const NS = "http://www.w3.org/2000/svg";
 const sv = (tag, a = {}, text) => { const n = document.createElementNS(NS, tag); for (const k in a) n.setAttribute(k, a[k]); if (text != null) n.textContent = text; return n; };
-let head = null, X = null;
+let cursor = null;
 
 function chart() {
   const box = $("chart"), s = result?.series;
-  head = null;
+  cursor = null;
   if (!s || !box.clientWidth) return;
-  const W = box.clientWidth, H = 190, L = 34, R = 4, T = 22, B = 20;
-  const t0 = s.t[0], t1 = s.t[s.t.length - 1] || 1;
-  X = { L, w: W - L - R, t0, span: Math.max(0.1, t1 - t0) };
-  const x = (t) => L + ((t - t0) / X.span) * X.w;
-  const y = (v) => T + (1 - Math.max(0, Math.min(180, v)) / 180) * (H - T - B);
-  const svg = sv("svg", { height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Elbow angle over time. Each rep's figures are listed below." });
-  for (const v of [0, 90, 180]) svg.append(sv("line", { class: "grid", x1: L, x2: W - R, y1: y(v), y2: y(v) }), sv("text", { x: L - 5, y: y(v) + 4, "text-anchor": "end" }, v + "°"));
-  const every = [1, 2, 5, 10, 20, 30, 60, 120].find((e) => X.span / e <= 6) || 300;
-  for (let t = Math.ceil(t0 / every) * every; t <= t1; t += every) svg.append(sv("text", { x: Math.min(x(t), W - 14), y: H - 4, "text-anchor": "middle" }, t + "s"));
+  const tall = mode === "height", v = tall ? s.height : s.elbow, e = tall ? s.heightErr : s.elbowErr;
+  const unit = tall ? result.unit : "°";
+  $("chartTitle").textContent = tall ? "Dumbbell height vs shoulder" : "Elbow angle";
+  $("chartSwap").textContent = tall ? "Show elbow angle" : "Show height";
+  const vals = v.filter((x) => x != null);
+  if (!vals.length) { box.replaceChildren(); return; }
+  const top = tall ? Math.max(5, ...vals) : 180, low = tall ? Math.min(-5, ...vals) : 0;
+  const strip = tall && result.hasScale ? 44 : 0;
+  const W = box.clientWidth, L = 40, R = 6, T = 20, H = 150, base = T + H, total = base + strip + 22;
+  const t0 = s.t[0], span = Math.max(0.1, s.t[s.t.length - 1] - t0), w = W - L - R;
+  const x = (t) => L + ((t - t0) / span) * w, y = (n) => T + ((top - Math.max(low, Math.min(top, n))) / (top - low)) * H;
+  const f = (n) => n.toFixed(1);
+  const svg = sv("svg", { height: total, viewBox: `0 0 ${W} ${total}`, role: "img", "aria-label": $("chartTitle").textContent + " over time. Figures for each rep are listed below." });
+  const clip = sv("rect", { x: 0, y: 0, width: 0, height: total }), cp = sv("clipPath", { id: "played" });
+  cp.append(clip);
+  svg.append(cp);
+  result.reps.forEach((r, i) => {
+    const a = x(r.phases.curl), b = x(r.phases.done);
+    svg.append(sv("rect", { class: "rep-band", x: a, y: T, width: Math.max(1, b - a), height: H }));
+    if (b - a > 12) svg.append(sv("text", { x: a + 4, y: T - 5 }, i + 1));
+  });
+  for (const n of tall ? [0, Math.round(low / 10) * 10] : [0, 90, 180]) svg.append(sv("line", { class: "grid", x1: L, x2: W - R, y1: y(n), y2: y(n) }), sv("text", { x: L - 5, y: y(n) + 5, "text-anchor": "end" }, tall ? n : n + "°"));
   // Broken wherever tracking was lost, rather than drawn across.
-  let run = [];
+  let line = "", band = "", run = [];
   const flush = () => {
     if (run.length > 1) {
-      const up = run.map((i) => `${x(s.t[i]).toFixed(1)},${y(s.elbow[i] + s.elbowErr[i]).toFixed(1)}`);
-      const dn = run.map((i) => `${x(s.t[i]).toFixed(1)},${y(s.elbow[i] - s.elbowErr[i]).toFixed(1)}`).reverse();
-      svg.append(sv("path", { class: "band", d: "M" + up.concat(dn).join("L") + "Z" }));
-      svg.append(sv("path", { class: "line", d: "M" + run.map((i) => `${x(s.t[i]).toFixed(1)},${y(s.elbow[i]).toFixed(1)}`).join("L") }));
+      line += "M" + run.map((i) => `${f(x(s.t[i]))},${f(y(v[i]))}`).join("L");
+      band += "M" + run.map((i) => `${f(x(s.t[i]))},${f(y(v[i] + e[i]))}`).concat(run.map((i) => `${f(x(s.t[i]))},${f(y(v[i] - e[i]))}`).reverse()).join("L") + "Z";
     }
     run = [];
   };
-  s.t.forEach((_, i) => { if (s.elbow[i] == null || s.elbowErr[i] == null) flush(); else run.push(i); });
+  s.t.forEach((_, i) => { if (v[i] == null || e[i] == null) flush(); else run.push(i); });
   flush();
-  let lastX = -99;
-  result.reps.forEach((r, i) => { const at = x(r.top); if (r.counted && at - lastX > 16) { svg.append(sv("text", { class: "num", x: at, y: 12, "text-anchor": "middle" }, i + 1)); lastX = at; } });
-  head = sv("line", { class: "head", x1: L, x2: L, y1: T - 4, y2: H - B });
-  svg.append(head);
-  const go = (e) => { const b = svg.getBoundingClientRect(); stopAt = null; video.pause(); seekTo(t0 + Math.max(0, Math.min(1, (e.clientX - b.left - L) / X.w)) * X.span); };
+  const played = sv("g", { "clip-path": "url(#played)" });
+  svg.append(sv("path", { class: "line ahead", d: line }), played);
+  played.append(sv("path", { class: "err", d: band }), sv("path", { class: "line", d: line }));
+  if (strip) {
+    const most = Math.max(0.3, ...s.speed.filter((q) => q != null).map(Math.abs)), floor = base + strip;
+    for (const [cls, sign] of [["up", 1], ["down", -1]]) {
+      let d = `M${L},${floor}`;
+      s.t.forEach((t, i) => { d += `L${f(x(t))},${f(floor - Math.max(0, (s.speed[i] ?? 0) * sign) / most * (strip - 8))}`; });
+      played.append(sv("path", { class: cls, d: d + `L${W - R},${floor}Z` }));
+    }
+    svg.append(sv("line", { class: "grid", x1: L, x2: W - R, y1: floor, y2: floor }), sv("text", { x: L - 5, y: floor, "text-anchor": "end" }, "m/s"));
+  }
+  const every = [1, 2, 5, 10, 20, 30, 60, 120].find((q) => span / q <= 6) || 300;
+  for (let t = Math.ceil(t0 / every) * every; t <= t0 + span; t += every) svg.append(sv("text", { x: Math.min(x(t), W - 10), y: total - 4, "text-anchor": "middle" }, t + "s"));
+  const head = sv("line", { class: "head", y1: T, y2: base + strip }), dot = sv("circle", { class: "dot", r: 6 });
+  svg.append(head, dot);
+  const go = (ev) => { const b = svg.getBoundingClientRect(); stopAt = null; video.pause(); seekTo(t0 + Math.max(0, Math.min(1, (ev.clientX - b.left - L) / w)) * span); };
   svg.addEventListener("pointerdown", go);
-  svg.addEventListener("pointermove", (e) => { if (e.buttons) go(e); });
+  svg.addEventListener("pointermove", (ev) => { if (ev.buttons) go(ev); });
   box.replaceChildren(svg);
+  cursor = (t, i) => {
+    const at = Math.max(L, Math.min(W - R, x(t)));
+    head.setAttribute("x1", at); head.setAttribute("x2", at); clip.setAttribute("width", at);
+    dot.setAttribute("visibility", v[i] == null ? "hidden" : "visible");
+    if (v[i] != null) { dot.setAttribute("cx", at); dot.setAttribute("cy", y(v[i])); }
+  };
   onTime();
 }
 let drawnWidth = 0;
@@ -352,6 +484,8 @@ $("speed").addEventListener("click", () => {
 });
 $("seek").addEventListener("input", (e) => { stopAt = null; video.pause(); seekTo((e.target.value / 1000) * (video.duration || 0)); });
 for (const ev of ["play", "pause", "ended"]) video.addEventListener(ev, () => { $("play").textContent = video.paused ? "Play" : "Pause"; });
+// The last picture can land just short of the end, so finish the panel off.
+video.addEventListener("ended", () => { if (result) { watched = Infinity; onTime(); } });
 video.addEventListener("seeked", () => { shown = video.currentTime; onTime(); });
 if (video.requestVideoFrameCallback) {
   const loop = (_, m) => { shown = m.mediaTime; onTime(); video.requestVideoFrameCallback(loop); };
@@ -365,8 +499,9 @@ function nearest(t) {
 }
 
 function onTime() {
-  if (!result || $("player").hidden || !frames.length) return;
+  if (!result || $("panel").hidden || !frames.length) return;
   if (stopAt != null && shown >= stopAt) { stopAt = null; video.pause(); }
+  watched = Math.max(watched, shown);
   const i = nearest(shown), s = result.series;
   const near = Math.abs(frames[i].t - shown) < 0.25;
   if (document.activeElement !== $("seek") || !video.paused) $("seek").value = (shown / (video.duration || 1)) * 1000;
@@ -377,19 +512,32 @@ function onTime() {
     const u = (shown - frames[i].t) / (frames[j].t - frames[i].t), b = frames[j].lm;
     if (u > 0 && u <= 1) lm = lm.map((p, k) => ({ x: p.x + (b[k].x - p.x) * u, y: p.y + (b[k].y - p.y) * u, visibility: Math.min(p.visibility, b[k].visibility) }));
   }
-  const at = (v, e) => (near && s && s[v][i] != null && s[e][i] != null ? [Math.round(s[v][i]), Math.ceil(s[e][i])] : null);
-  const now = [["Elbow", at("elbow", "elbowErr")], ["Upper arm", at("shoulder", "shoulderErr")], ["Torso lean", at("torso", "torsoErr")]];
-  $("angles").replaceChildren(...now.map(([k, v]) => el("div", {}, el("dt", { textContent: k }), v ? el("dd", {}, `${v[0]}° `, el("small", { textContent: `±${v[1]}` })) : el("dd", { textContent: "–" }))));
-  draw(lm, now[0][1], now[2][1]);
-  if (head && X) { const x = X.L + Math.max(0, Math.min(1, (shown - X.t0) / X.span)) * X.w; head.setAttribute("x1", x); head.setAttribute("x2", x); }
-  $("readout").textContent = `At ${shown.toFixed(1)} s: ` + (now[0][1] ? `elbow ${now[0][1][0]}° ±${now[0][1][1]}` : "no reading");
+  draw(lm, i);
+  if (!s || !result.reps.length) return;
+  const out = (k, v, e, unit, signed) => {
+    const n = near && v != null && e != null ? Math.round(v) || 0 : null;
+    rowOut[k].replaceChildren(...(n == null ? ["–"] : [(signed && n > 0 ? "+" : "") + n + unit + " ", el("small", { textContent: "±" + Math.ceil(e) })]));
+  };
+  out(0, s.elbow[i], s.elbowErr[i], "°");
+  out(1, s.shoulder[i], s.shoulderErr[i], "°", true);
+  out(2, base && s.torso[i] != null ? s.torso[i] - base.torso : null, s.torsoErr[i], "°", true);
+  out(3, base && s.shoulderY[i] != null ? (base.y - s.shoulderY[i]) * result.len : null, result.jointLen, result.unit, true);
+  out(4, s.height[i], s.heightErr[i], result.unit, true);
+  const v = near ? s.speed[i] : null;
+  $("now").textContent = v == null ? "–" : Math.abs(v).toFixed(1);
+  $("nowUnit").textContent = !result.hasScale ? "Add your height below to see dumbbell speed" : "m/s" + (v == null ? "" : ` ±${s.speedErr[i].toFixed(1)}`);
+  $("nowDir").textContent = v == null || Math.abs(v) <= s.speedErr[i] + 0.05 ? (result.hasScale ? "dumbbell still" : "") : v > 0 ? "▲ dumbbell rising" : "▼ dumbbell lowering";
+  $("clock").textContent = `${shown.toFixed(1)} of ${(video.duration || 0).toFixed(1)} s`;
+  cursor?.(shown, i);
+  drawPanel();
 }
 
 // ---------- overlay ----------
 function layout() {
   const w = video.videoWidth, h = video.videoHeight;
   if (!w || $("work").hidden) return;
-  const max = $("work").clientWidth, tall = Math.max(280, innerHeight * 0.58);
+  const wide = innerWidth >= 700, max = document.querySelector(".view").clientWidth;
+  const tall = wide ? innerHeight - 90 : Math.max(240, innerHeight * 0.5);
   const k = Math.min(max / w, tall / h);
   const cw = Math.round(w * k), ch = Math.round(h * k), d = Math.min(3, devicePixelRatio || 1);
   if (overlay.width === Math.round(cw * d) && overlay.height === Math.round(ch * d)) return;
@@ -400,44 +548,73 @@ function layout() {
   onTime();
 }
 
-const BONES = [[11, 12], [23, 24], [11, 23], [12, 24], [11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]];
-function draw(lm, elbow, torso) {
+const ALL = [[11, 12], [23, 24], [11, 23], [12, 24], [11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]];
+function draw(lm, i) {
   const W = overlay.width, H = overlay.height, d = Math.min(3, devicePixelRatio || 1);
   g.clearRect(0, 0, W, H);
   if (!lm) return;
-  const S = result && IDX[result.side];
-  const chain = S ? [[S.shoulder, S.elbow], [S.elbow, S.wrist]] : [];
-  const line = (a, b, color, width) => {
-    const p = lm[a], q = lm[b], sure = p.visibility >= 0.5 && q.visibility >= 0.5;
-    g.setLineDash(sure ? [] : [4 * d, 5 * d]); // dashed = the tracker is guessing
-    g.globalAlpha = sure ? 1 : 0.55;
-    g.lineCap = "round";
-    for (const [c, w] of [["rgba(0,0,0,.55)", width + 2], [color, width]]) {
-      g.strokeStyle = c; g.lineWidth = w * d;
-      g.beginPath(); g.moveTo(p.x * W, p.y * H); g.lineTo(q.x * W, q.y * H); g.stroke();
-    }
-    g.setLineDash([]); g.globalAlpha = 1;
+  const pt = (p) => [p.x * W, p.y * H];
+  const stroke = (a, b, color, width, dash = []) => {
+    g.setLineDash(dash); g.strokeStyle = color; g.lineWidth = width; g.lineCap = "round";
+    g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.setLineDash([]);
   };
-  for (const [a, b] of BONES) if (!chain.some(([c, e]) => c === a && e === b)) line(a, b, "#ffffff", 2);
-  for (const [a, b] of chain) line(a, b, COLOR.good, 5);
-  for (const i of new Set(BONES.flat())) {
-    if (lm[i].visibility < 0.5) continue;
-    g.fillStyle = S && [S.shoulder, S.elbow, S.wrist].includes(i) ? COLOR.good : "#fff";
-    g.beginPath(); g.arc(lm[i].x * W, lm[i].y * H, 4 * d, 0, 7); g.fill();
-    g.lineWidth = 1.5 * d; g.strokeStyle = "#000"; g.stroke();
+  const bone = (a, b, color, width) => {
+    const sure = lm[a].visibility >= 0.5 && lm[b].visibility >= 0.5;
+    g.globalAlpha = sure ? 1 : 0.5; // faint and dashed = the tracker is guessing
+    stroke(pt(lm[a]), pt(lm[b]), "rgba(0,0,0,.5)", (width + 2) * d, sure ? [] : [4 * d, 5 * d]);
+    stroke(pt(lm[a]), pt(lm[b]), color, width * d, sure ? [] : [4 * d, 5 * d]);
+    g.globalAlpha = 1;
+  };
+  const joint = (k) => {
+    if (lm[k].visibility < 0.5) return;
+    g.fillStyle = "#fff"; g.strokeStyle = "#000"; g.lineWidth = 1.5 * d;
+    g.beginPath(); g.arc(...pt(lm[k]), 3.5 * d, 0, 7); g.fill(); g.stroke();
+  };
+  const S = result && IDX[result.side], s = result?.series;
+  if (!S || !s) { ALL.forEach(([a, b]) => bone(a, b, "#fff", 2)); new Set(ALL.flat()).forEach(joint); return; }
+
+  // Where you started: a plumb line and a ghost of the torso and upper arm.
+  if (base) {
+    const from = (k) => pt(base.lm[k]);
+    const plumb = from(S.hip)[0];
+    stroke([plumb, 0], [plumb, H], "rgba(255,255,255,.75)", 1.5 * d, [0.1, 6 * d]);
+    stroke(from(S.shoulder), from(S.hip), "rgba(255,255,255,.28)", 7 * d);
+    stroke(from(S.shoulder), from(S.elbow), "rgba(255,255,255,.28)", 7 * d);
   }
-  if (!S) return;
-  // Labels sit behind the lifter, clear of the forearm.
+  for (const [a, b] of [["shoulder", "hip"], ["hip", "knee"], ["knee", "ankle"], ["ankle", "heel"], ["heel", "toe"], ["shoulder", "elbow"], ["elbow", "wrist"]]) bone(S[a], S[b], COLOR.good, 3);
+  for (const k of ["shoulder", "elbow", "wrist", "hip", "knee", "ankle"]) joint(S[k]);
+
+  // Path of the hand over the last second, blue going up and pink coming down.
+  const vw = W / video.videoWidth, vh = H / video.videoHeight;
+  for (let k = i; k > 0 && s.t[i] - s.t[k] < 1; k--) {
+    if (s.handY[k] == null || s.handY[k - 1] == null) continue;
+    g.globalAlpha = 1 - (s.t[i] - s.t[k]);
+    stroke([s.handX[k] * vw, s.handY[k] * vh], [s.handX[k - 1] * vw, s.handY[k - 1] * vh], s.handY[k] <= s.handY[k - 1] ? COLOR.mark : COLOR.lower, 3 * d);
+  }
+  g.globalAlpha = 1;
+  if (s.handY[i] != null) {
+    g.strokeStyle = COLOR.mark; g.lineWidth = 3 * d;
+    g.beginPath(); g.arc(s.handX[i] * vw, s.handY[i] * vh, 9 * d, 0, 7); g.stroke();
+  }
+
+  // Numbered tags matching the Live list, on the lifter's back so the arm stays clear.
   const back = result.dir > 0 ? -1 : 1;
-  const tag = (p, text) => {
-    g.font = `700 ${15 * d}px -apple-system, sans-serif`;
-    const w = g.measureText(text).width + 14 * d, h = 25 * d;
-    const x = Math.max(2, Math.min(W - w - 2, p.x * W + back * 16 * d - (back < 0 ? w : 0)));
-    const y = Math.max(2, Math.min(H - h - 2, p.y * H - h / 2));
-    g.fillStyle = "rgba(15,15,20,.85)";
-    g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, 7 * d) : g.rect(x, y, w, h); g.fill();
-    g.fillStyle = "#fff"; g.textBaseline = "middle"; g.fillText(text, x + 7 * d, y + h / 2 + d);
-  };
-  if (elbow) tag(lm[S.elbow], `${elbow[0]}° ±${elbow[1]}`);
-  if (torso) tag({ x: (lm[S.hip].x), y: lm[S.hip].y }, `lean ${torso[0]}° ±${torso[1]}`);
+  const [sho, elb, hip] = [S.shoulder, S.elbow, S.hip].map((k) => pt(lm[k]));
+  const mix = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+  const out = Math.max(34 * d, Math.hypot(sho[0] - hip[0], sho[1] - hip[1]) * 0.36);
+  const tags = [["4", sho, -0.18], ["2", mix(sho, elb, 0.45), 0.42], ["3", mix(sho, hip, 0.85), 0.7], ["1", elb, 0.98]];
+  const torsoH = hip[1] - sho[1];
+  const seen = (n) => ({ 1: s.elbow, 2: s.shoulder, 3: s.torso, 4: s.shoulderY })[n][i] != null;
+  const r = 10 * d;
+  let floor = r + 2; // keeps each tag clear of the one above
+  for (const [n, at, row] of tags) {
+    if (!seen(n)) continue;
+    const c = [Math.max(r + 2, Math.min(W - r - 2, at[0] + back * out)), Math.max(floor, sho[1] + torsoH * row)];
+    floor = c[1] + r * 2.4;
+    stroke(at, c, COLOR.good, 1.5 * d);
+    g.fillStyle = COLOR.good; g.strokeStyle = "#141c03"; g.lineWidth = 2 * d;
+    g.beginPath(); g.arc(...c, r, 0, 7); g.fill(); g.stroke();
+    g.fillStyle = "#141c03"; g.font = `700 ${14 * d}px Barlow, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(n, c[0], c[1] + d);
+  }
 }

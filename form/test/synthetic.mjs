@@ -5,12 +5,12 @@ export function lifter({ reps, fps = 20, yaw = 0, noise = 0, face = 1, seed = 1,
   let s = seed;
   const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
   const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd());
-  const keys = []; // [t, elbow, shoulder, torso]
+  const keys = []; // [t, elbow, shoulder, torso, shrug]
   let t = 0;
-  const key = (d, e, sh = 0, to = 0) => { t += d; keys.push([t, e, sh, to]); };
+  const key = (d, e, sh = 0, to = 0, up = 0) => { t += d; keys.push([t, e, sh, to, up]); };
   key(0, reps[0].bottom0 ?? reps[0].bottom); key(lead, reps[0].bottom0 ?? reps[0].bottom);
   for (const r of reps) {
-    key(r.up ?? 1, r.top, r.drift ?? 0, r.sway ?? 0); key(0.25, r.top, r.drift ?? 0, r.sway ?? 0);
+    key(r.up ?? 1, r.top, r.drift ?? 0, r.sway ?? 0, r.shrug ?? 0); key(r.hold ?? 0.25, r.top, r.drift ?? 0, r.sway ?? 0, r.shrug ?? 0);
     key(r.down ?? 2, r.bottom, 0, 0); key(0.3, r.bottom, 0, 0);
   }
   const at = (x) => {
@@ -22,9 +22,9 @@ export function lifter({ reps, fps = 20, yaw = 0, noise = 0, face = 1, seed = 1,
   const frames = [];
   const T = 260 * scale, A = 150 * scale, W = 180 * scale;
   for (let x = 0; x <= t; x += 1 / fps) {
-    const [, el, sh, to] = at(x);
+    const [, el, sh, to, shrug] = at(x);
     // X forward, Y down, Z toward the camera. Right side is nearer when facing right.
-    const hip = [0, 0], sho = [Math.sin(to * R) * T, -Math.cos(to * R) * T];
+    const hip = [0, 0], sho = [Math.sin(to * R) * T, -Math.cos(to * R) * T - shrug * scale];
     const ua = (sh - to) * R; // upper arm from straight down
     const elb = [sho[0] + Math.sin(ua) * A, sho[1] + Math.cos(ua) * A];
     const fa = ua + (180 - el) * R;
@@ -33,7 +33,7 @@ export function lifter({ reps, fps = 20, yaw = 0, noise = 0, face = 1, seed = 1,
     const lm = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, visibility: 0.9 }));
     const near = face > 0 ? 0 : 1; // landmark parity: even = right
     const put = (i, p) => { const r = i + 1; lm[near ? i : r] = P(p, W / 2); lm[near ? r : i] = P(p, -W / 2); };
-    put(11, sho); put(13, elb); put(15, wri); put(23, hip);
+    put(11, sho); put(13, elb); put(15, wri); put(23, hip); put(25, [0, 222 * scale]); put(27, [0, 443 * scale]);
     frames.push({ t: x, lm });
   }
   return { frames, width, height };

@@ -24,7 +24,7 @@ Then visit `http://localhost:8000`. On your phone, open it in the browser and us
 
 ## Form check (`form/`)
 
-Analyses a side-on video of a dumbbell curl set: skeleton overlay, joint angles, rep count, a score per rep and tips.
+Analyses a side-on video of a dumbbell curl set: skeleton overlay, a live panel that fills in as the video plays (phase, angles, hand height and speed, eight checks per rep), rep count, a score per rep and tips. Speed and centimetres need your height, which stays in the browser.
 
 - **Private by construction.** Pose tracking (MediaPipe, self-hosted in `form/lib/`) runs on the phone. The page's Content-Security-Policy blocks requests to any other site.
 - **MediaPipe is pinned to 0.10.21.** Newer releases (seen in 1.3.0) send usage metrics to Google.

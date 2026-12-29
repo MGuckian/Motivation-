@@ -6,8 +6,8 @@
 // verdict is "unclear" and the score becomes a range instead of a number.
 
 export const IDX = {
-  L: { shoulder: 11, elbow: 13, wrist: 15, hip: 23 },
-  R: { shoulder: 12, elbow: 14, wrist: 16, hip: 24 },
+  L: { shoulder: 11, elbow: 13, wrist: 15, hip: 23, knee: 25, ankle: 27, heel: 29, toe: 31 },
+  R: { shoulder: 12, elbow: 14, wrist: 16, hip: 24, knee: 26, ankle: 28, heel: 30, toe: 32 },
 };
 
 // Assumptions behind the ± figures.
@@ -26,6 +26,14 @@ export const ERR = {
   // Comparing the same joint between two reps of one video: the constant part
   // of the error cancels, so this is smaller.
   repToRep: 5,
+  // Turning pixels into cm from the lifter's height and average proportions:
+  // shoulder to ankle is 0.779 of height, shoulder to hip 0.288.
+  scale: 0.08, scaleTorsoOnly: 0.12,
+  // Hand speed: smoothing and joint wobble, on top of the scale error.
+  speed: 0.12,
+};
+const BODY = { shoulderToAnkle: 0.779, shoulderToHip: 0.288,
+  grip: 0.25, // the dumbbell sits about this far past the wrist, in forearm lengths
 };
 
 // Coaching targets for a dumbbell curl. These are rules of thumb, not physics.
@@ -33,13 +41,17 @@ export const CURL = {
   name: "Dumbbell curl",
   minRange: 40,
   minReversal: 30,
+  // Times cover the middle 80% of the movement, where start and end are clear.
+  // `arm` limits are a fraction of upper-arm length (0.13 is about 4 cm).
   checks: [
-    { id: "stretch", label: "Straighten at the bottom", unit: "°", weight: 25, limit: 150, want: "min" },
-    { id: "squeeze", label: "Curl all the way up", unit: "°", weight: 25, limit: 65, want: "max" },
-    { id: "drift", label: "Upper arm still", unit: "°", weight: 20, limit: 25, want: "max" },
-    { id: "sway", label: "Torso still", unit: "°", weight: 15, limit: 10, want: "max" },
-    // Timed over the middle 80% of the way down: about 1.6 s end to end.
-    { id: "lower", label: "Controlled lowering", unit: "s", weight: 15, limit: 1, want: "min" },
+    { id: "stretch", label: "Full extension at the bottom", unit: "°", weight: 20, limit: 150, want: "min" },
+    { id: "squeeze", label: "Full curl at the top", unit: "°", weight: 20, limit: 65, want: "max" },
+    { id: "drift", label: "Elbow pinned", unit: "°", weight: 15, limit: 25, want: "max" },
+    { id: "sway", label: "No torso swing", unit: "°", weight: 15, limit: 10, want: "max" },
+    { id: "rise", label: "Shoulder stays down", arm: 0.13, weight: 5, want: "max" },
+    { id: "lift", label: "Curl time", unit: "s", weight: 5, limit: 0.4, want: "min" },
+    { id: "hold", label: "Squeeze at the top", unit: "s", weight: 5, limit: 0.5, want: "min" },
+    { id: "lower", label: "Lowering time", unit: "s", weight: 15, limit: 1, want: "min" },
   ],
 };
 
@@ -129,7 +141,7 @@ export function judge(check, value, err) {
 
 // ---------- main ----------
 // frames: [{ t: seconds, lm: [{x, y, visibility}] | null }], x/y normalised 0-1.
-export function analyse(frames, { width, height, side = "auto", exercise = CURL }) {
+export function analyse(frames, { width, height, side = "auto", heightCm = null, exercise = CURL }) {
   const t = frames.map((f) => f.t);
   const px = frames.map((f) => f.lm && f.lm.map((p) => ({ x: p.x * width, y: p.y * height, v: p.visibility ?? 0 })));
   const seen = px.filter(Boolean);
@@ -213,7 +225,35 @@ export function analyse(frames, { width, height, side = "auto", exercise = CURL 
 
   const gaps = t.slice(1).map((x, i) => x - t[i]);
   const dt = median(gaps);
-  const series = { t, elbow, elbowErr, shoulder, shoulderErr, torso, torsoErr };
+
+  // Lengths: cm if we know the lifter's height, otherwise % of the upper arm.
+  const legs = use.map((p) => pick(p, ["shoulder", "hip", "knee", "ankle"])).filter(Boolean);
+  const wholeBody = legs.length > good.length / 2;
+  const scaleErr = wholeBody ? ERR.scale : ERR.scaleTorsoOnly;
+  const cm = !heightCm ? null : wholeBody
+    ? (heightCm * BODY.shoulderToAnkle) / median(legs.map((p) => dist(p[0], p[1]) + dist(p[1], p[2]) + dist(p[2], p[3])))
+    : (heightCm * BODY.shoulderToHip) / torsoLen;
+  const len = cm ?? 100 / armLen, unit = cm ? " cm" : "%";
+  const jointLen = ERR.joint * armLen * small * len;
+
+  const axis = (list, f) => smooth(t, list.map((a) => a && f(a)));
+  const handX = axis(arm, ([, e, w]) => w.x + (w.x - e.x) * BODY.grip);
+  const handY = axis(arm, ([, e, w]) => w.y + (w.y - e.y) * BODY.grip);
+  const shoulderY = axis(arm, ([s]) => s.y);
+  const handHeight = handY.map((v, i) => (v == null ? null : (shoulderY[i] - v) * len)); // + = above the shoulder
+  const handHeightErr = handHeight.map((v) => (v == null ? null : Math.hypot(jointLen * Math.SQRT2, cm ? v * scaleErr : 0)));
+  // Hand speed in m/s, signed: + rising, - lowering. Needs a real scale.
+  const speed = t.map((x, i) => {
+    if (!cm || handY[i] == null) return null;
+    let a = i, b = i;
+    while (a > 0 && handY[a - 1] != null && x - t[a - 1] <= 0.11) a--;
+    while (b < t.length - 1 && handY[b + 1] != null && t[b + 1] - x <= 0.11) b++;
+    if (t[b] - t[a] < 0.05) return null;
+    const v = (Math.hypot(handX[b] - handX[a], handY[b] - handY[a]) * cm) / 100 / (t[b] - t[a]);
+    return handY[b] <= handY[a] ? v : -v;
+  });
+  const speedErr = speed.map((v) => (v == null ? null : Math.max(0.05, Math.abs(v) * (scaleErr + ERR.speed))));
+  const series = { t, elbow, elbowErr, shoulder, shoulderErr, torso, torsoErr, height: handHeight, heightErr: handHeightErr, speed, speedErr, shoulderY, handX, handY };
   const quality = { fps: 1 / dt, yaw: setYaw, sideOn, jitter, tracked: good.length / frames.length, elbowErr: median(elbowErr.filter((v) => v != null)) };
 
   if (!sideOn) warnings.push("This wasn't filmed from the side, so joint angles can't be trusted. Reps are counted but not scored.");
@@ -222,7 +262,7 @@ export function analyse(frames, { width, height, side = "auto", exercise = CURL 
   if (torsoLen < 90) warnings.push("You're small in the frame, which widens the error margins. Move the phone closer.");
   if (quality.fps < 10) warnings.push("Only a few frames a second could be read, so quick movements may be missed.");
 
-  const base = { ok: true, side, dir, series, quality, warnings, exercise };
+  const base = { ok: true, len, unit, hasScale: !!cm, jointLen, side, dir, series, quality, warnings, exercise };
   const range = percentile(good, 0.95) - percentile(good, 0.05);
   if (range < exercise.minRange) return { ...base, ok: false, reason: "no-curls", reps: [], tips: [] };
 
@@ -242,39 +282,54 @@ export function analyse(frames, { width, height, side = "auto", exercise = CURL 
     let gap = 0, last = t[from];
     for (let i = from; i <= to; i++) if (elbow[i] != null) { gap = Math.max(gap, t[i] - last); last = t[i]; }
 
-    // The lowering has to nearly return for its bottom position to be fair to
-    // judge; if the clip stops mid-lowering, judge the bottom it started from.
+    // If the clip stops mid-lowering, that part can't be timed.
     const cutShort = !next || (k + 1 === turns.length - 1 && to >= lastIndex(elbow) - 1 && elbow[from] - elbow[to] > 20);
-    const bottom = cutShort ? from : to;
     const rom = elbow[from] - elbow[top];
 
-    let lower = null, lowerErr = null;
-    if (!cutShort && quality.fps >= 8 && gap <= 0.4) {
-      const span = elbow[to] - elbow[top];
-      let a = top, b = to;
-      for (let i = top; i <= to; i++) if (elbow[i] != null && elbow[i] <= elbow[top] + span * 0.1) a = i;
-      for (let i = to; i > a; i--) if (elbow[i] != null && elbow[i] >= elbow[to] - span * 0.1) b = i;
-      lower = t[b] - t[a];
-      lowerErr = 2 * dt + 0.05;
-    }
+    // Phase boundaries, at 10% and 90% of the movement each way.
+    const down = elbow[to] - elbow[top];
+    let i1 = from, i2 = top, i3 = top, i4 = to;
+    for (let i = from; i <= top; i++) if (elbow[i] != null && elbow[i] >= elbow[from] - rom * 0.1) i1 = i;
+    for (let i = top; i > i1; i--) if (elbow[i] != null) { if (elbow[i] <= elbow[top] + rom * 0.1) i2 = i; else break; }
+    for (let i = top; i <= to; i++) if (elbow[i] != null) { if (elbow[i] <= elbow[top] + rom * 0.1) i3 = i; else break; }
+    for (let i = to; i > i3; i--) if (elbow[i] != null && elbow[i] >= elbow[to] - down * 0.1) i4 = i;
+    const timed = quality.fps >= 8 && gap <= 0.4;
+    const timeErr = 2 * dt + 0.05;
+    const lift = timed ? t[i2] - t[i1] : null;
+    const hold = timed && !cutShort ? t[i3] - t[i2] : null;
+    const lower = timed && !cutShort ? t[i4] - t[i3] : null;
+
+    const startY = shoulderY[from];
+    const lifted = inRep(shoulderY).map((y) => (startY - y) * len);
+    const rise = startY == null || lifted.length < 4 ? null : Math.max(0, percentile(lifted, 0.95));
+    const up = speed.slice(from, top + 1).filter((v) => v != null);
+    const peak = up.length > 3 ? percentile(up, 0.98) : null;
 
     const sway = swing(torso), drift = swing(shoulder);
     const read = {
-      stretch: [elbow[bottom], elbowErr[bottom]],
+      stretch: [elbow[from], elbowErr[from]],
       squeeze: [elbow[top], elbowErr[top]],
       drift: [drift, drift == null ? null : worstErr(shoulderErr)],
       sway: [sway, sway == null ? null : worstErr(torsoErr)],
-      lower: [lower, lowerErr],
+      rise: [rise, jointLen],
+      lift: [lift, timeErr],
+      hold: [hold, timeErr],
+      lower: [lower, timeErr],
     };
-    const checks = exercise.checks.map((c) => {
+    // When in the video each check can be decided, so the page can fill it in live.
+    const readyAt = { stretch: t[i1], squeeze: t[i3], lift: t[i2], hold: t[i3], lower: t[i4] };
+    const checks = exercise.checks.map((base) => {
+      const c = base.arm ? { ...base, unit, limit: base.arm * armLen * len } : base;
       const [value, err] = read[c.id];
-      return { ...c, value, err, verdict: sideOn || c.id === "lower" ? judge(c, value, err) : "unseen" };
+      return { ...c, value, err, readyAt: readyAt[c.id] ?? t[to], verdict: sideOn || c.unit === "s" ? judge(c, value, err) : "unseen" };
     });
     const sum = (...vs) => checks.filter((c) => vs.includes(c.verdict)).reduce((a, c) => a + c.weight, 0);
     const low = sum("good"), open = sum("unclear", "unseen");
     const bending = sway != null && sway > 35;
     reps.push({
       start: t[from], top: t[top], end: t[to], rom, checks,
+      phases: { curl: t[i1], squeeze: t[i2], lower: t[i3], done: t[i4] },
+      peak, peakErr: peak == null ? null : Math.max(0.05, peak * (scaleErr + ERR.speed)),
       score: !sideOn || sum("unseen") > 50 ? null : { low, high: low + open },
       unsure: gap > 0.4 ? "Tracking dropped out during this rep." : rom < exercise.minReversal + ERR.elbowFloor + 5 ? "Small movement, may not be a full rep." : null,
       counted: !bending,
@@ -293,6 +348,9 @@ const HELP = {
   squeeze: { fix: "Bring the weight higher. You're stopping before the top.", good: "Full curl at the top." },
   drift: { fix: "Keep your elbow pinned by your side. It's swinging forward and your shoulder is helping.", good: "Upper arm stays still." },
   sway: { fix: "Stop rocking your body to lift the weight. Brace, or go lighter.", good: "No body swing." },
+  rise: { fix: "Keep your shoulder down. You're shrugging the weight up.", good: "Shoulder stays down." },
+  lift: { fix: "Curl it up slower. You're throwing the weight.", good: "Smooth on the way up." },
+  hold: { fix: "Pause and squeeze for a moment at the top.", good: "Good squeeze at the top." },
   lower: { fix: "Lower it slower. Count two seconds on the way down.", good: "Lowering is under control." },
 };
 const list = (n) => (n.length < 2 ? `${n[0]}` : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`);
@@ -322,4 +380,21 @@ export function summarise(result) {
     }
   }
   return { count: reps.length, unsure: reps.filter((r) => r.unsure).length, score, tips, good, unclear };
+}
+
+// One line about the rep on screen, from the checks decided so far.
+const CALL = {
+  stretch: (v) => `Started at ${v}, straighten your arm first`,
+  squeeze: (v) => `Stopped at ${v}, bring it higher`,
+  drift: (v) => `Upper arm swings ${v}, pin your elbow`,
+  sway: (v) => `Torso swings ${v}, keep your body still`,
+  rise: (v) => `Shoulder lifts ${v}, keep it down`,
+  lift: (v) => `Up in ${v}, slow it down`,
+  hold: (v) => `Only ${v} at the top, pause and squeeze`,
+  lower: (v) => `Down in ${v}, take two seconds`,
+};
+export const show = (v, unit) => (unit === "s" ? v.toFixed(1) + " s" : Math.round(v) + unit);
+export function callout(checks) {
+  const worst = checks.filter((c) => c.verdict === "fix").sort((a, b) => b.weight - a.weight)[0];
+  return worst ? CALL[worst.id](show(worst.value, worst.unit)) : null;
 }

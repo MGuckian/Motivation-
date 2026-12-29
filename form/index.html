@@ -4,12 +4,12 @@
 <meta charset="UTF-8">
 <!-- Privacy lock: the browser refuses any request that isn't to this site, so
      neither the video nor anything measured from it can be sent elsewhere. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src blob:; connect-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src blob:; font-src 'self'; connect-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Form check - Push</title>
 <meta name="theme-color" content="#0f0f14">
 <link rel="manifest" href="../manifest.json">
-<link rel="stylesheet" href="form.css?v=1798545156">
+<link rel="stylesheet" href="form.css?v=1798545988">
 </head>
 <body>
 <main>
@@ -45,53 +45,83 @@
   <input type="file" id="file" accept="video/*">
   <p class="error" id="error" role="alert" hidden></p>
 
+  <div class="setrow" id="heightBox">
+    <label for="height">Your height <small>for cm and speed, stays on this phone</small></label>
+    <input id="height" type="text" inputmode="text" autocomplete="off" placeholder="178 or 5'10">
+  </div>
+
   <section id="work" hidden>
-    <div class="stage" id="stage">
-      <video id="video" muted playsinline preload="auto"></video>
-      <canvas id="overlay"></canvas>
-      <button id="resume" hidden>Tap to continue</button>
-    </div>
-
-    <div id="progress" hidden>
-      <div class="bar"><i id="bar"></i></div>
-      <p><span id="status" role="status">Loading</span><button id="cancel" class="quiet">Cancel</button></p>
-    </div>
-
-    <div id="player" hidden>
-      <div class="controls">
-        <button id="play">Play</button>
-        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position in video">
-        <button id="speed" aria-label="Playback speed">1×</button>
+    <div class="live">
+      <div class="view">
+        <div class="stage" id="stage">
+          <video id="video" muted playsinline preload="auto"></video>
+          <canvas id="overlay"></canvas>
+          <button id="resume" hidden>Tap to continue</button>
+        </div>
+        <div class="controls" id="controls" hidden>
+          <button id="play">Play</button>
+          <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position in video">
+          <button id="speed" aria-label="Playback speed">1×</button>
+        </div>
       </div>
-      <dl class="angles" id="angles"></dl>
+
+      <div id="progress" hidden>
+        <div class="bar"><i id="bar"></i></div>
+        <p><span id="status" role="status">Loading</span><button id="cancel" class="quiet">Cancel</button></p>
+      </div>
+
+      <div class="panel" id="panel" hidden>
+        <ul class="warnings" id="warnings"></ul>
+        <div id="livePart">
+          <div class="top">
+            <div><h2>Dumbbell curl</h2><p id="which"></p></div>
+            <div class="big"><b id="repScore"></b><small>/100</small></div>
+          </div>
+          <div class="phases" id="phases"></div>
+          <div class="tiles" id="tiles"></div>
+          <p class="call" id="call"></p>
+
+          <div class="cap"><h3 id="chartTitle"></h3><button class="link" id="chartSwap"></button></div>
+          <div class="chart" id="chart"></div>
+
+          <div class="speed" id="speedBox"><b id="now"></b><div><span id="nowUnit">m/s</span><small id="nowDir"></small></div></div>
+
+          <div class="cap"><h3>Live</h3><small id="clock"></small></div>
+          <dl class="rows" id="rows"></dl>
+
+          <h3 id="checksTitle"></h3>
+          <ul class="checks" id="checks"></ul>
+
+          <h3 id="numsTitle"></h3>
+          <dl class="nums" id="nums"></dl>
+          <button class="quiet" id="toggleRep"></button>
+        </div>
+      </div>
     </div>
   </section>
 
   <section id="results" hidden>
-    <div class="headline">
-      <div><b id="count"></b><span id="countLabel">reps</span></div>
-      <div><b id="score"></b><span id="scoreLabel">score out of 100</span></div>
+    <div id="summary">
+      <h1>The whole set</h1>
+      <div class="headline">
+        <div><b id="count"></b><span id="countLabel">reps</span></div>
+        <div><b id="score"></b><span id="scoreLabel"></span></div>
+      </div>
+      <section id="tipsBox"><h3>What to work on</h3><ol id="tips"></ol><p id="goods"></p></section>
+      <section id="unclearBox"><h3>Too close to call</h3><ul id="unclear"></ul></section>
     </div>
-    <ul class="warnings" id="warnings"></ul>
-    <section id="tipsBox"><h2>What to work on</h2><ol id="tips"></ol><p id="goods"></p></section>
-    <section id="unclearBox"><h2>Too close to call</h2><ul id="unclear"></ul></section>
-    <section id="chartBox">
-      <h2>Elbow angle through the set</h2>
-      <p class="sub">The shaded band is the tracking error. Tap to jump there.</p>
-      <div class="chart" id="chart"></div>
-      <p class="sub" id="readout"></p>
-    </section>
-    <section id="repBox"><h2>Rep by rep</h2><div id="reps"></div></section>
     <fieldset class="side"><legend>Arm being read</legend>
       <label><input type="radio" name="side" value="L"><span>Left</span></label>
       <label><input type="radio" name="side" value="R"><span>Right</span></label>
     </fieldset>
+    <div id="heightSlot"></div>
   </section>
 
   <details>
     <summary>How accurate is this?</summary>
     <p>It estimates your joints from a flat video. One published benchmark put this tracker's joint angles about 9–10° out on average, and some elbow studies found worse. So an elbow reading here is never shown as better than ±10°. That's a typical error, not a guaranteed limit.</p>
     <p>There's no published figure for torso and upper-arm angles in a curl. Those margins are worked out from the same joint error, so treat them as estimates.</p>
+    <p>The dumbbell itself isn't tracked. Its height and speed are worked out from your hand, using your height to turn pixels into centimetres. Speed is good to roughly ±20%.</p>
     <p>Margins widen if you're off side-on, small in the frame, or a joint is hidden. The dumbbell often hides your wrist at the top, which is where the reading is weakest.</p>
     <p>A check only passes or fails when the target is outside the margin. Otherwise it's marked "Too close" and the score is shown as a range.</p>
     <table>
@@ -99,9 +129,9 @@
       <thead><tr><th>Check</th><th>Target</th><th>Points</th></tr></thead>
       <tbody id="targets"></tbody>
     </table>
-    <p>Targets are common coaching rules of thumb. Lowering is timed over the middle 80% of the way down. It can't see grip, wrist position, or pain. If something hurts, stop.</p>
+    <p>Targets are common coaching rules of thumb. Curl and lowering times cover the middle 80% of the movement. It can't see grip, wrist position, or pain. If something hurts, stop.</p>
   </details>
 </main>
-<script type="module" src="form.js?v=1798545156"></script>
+<script type="module" src="form.js?v=1798545988"></script>
 </body>
 </html>

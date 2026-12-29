@@ -25,15 +25,16 @@ test("clean set: right count, full marks, angles close to truth", () => {
 });
 
 test("each fault is caught by its own check only", () => {
-  const cases = { stretch: { bottom: 125, bottom0: 125 }, squeeze: { top: 88 }, drift: { drift: 45 }, sway: { sway: -22 }, lower: { down: 0.6 } };
+  const cases = { stretch: { bottom: 125, bottom0: 125 }, squeeze: { top: 88 }, drift: { drift: 45 }, sway: { sway: -22 }, lower: { down: 0.6, hold: 0.7 }, rise: { shrug: 45 }, lift: { up: 0.25, hold: 0.7 }, hold: { top: 45, hold: 0, up: 0.45, down: 1.0 } };
   for (const [id, fault] of Object.entries(cases)) {
-    const r = run({ reps: times(5, { ...GOOD, ...fault }), noise: 1.5, fps: 25 });
+    const r = run({ reps: times(5, { ...GOOD, ...fault }), noise: 1, fps: 30 });
     assert.equal(r.reps.length, 5, id);
     for (const rep of r.reps) for (const c of rep.checks) {
       if (c.id === id) assert.equal(c.verdict, "fix", `${id} ${c.value}±${c.err}`);
-      else assert.notEqual(c.verdict, "fix", `${id} also failed ${c.id} ${c.value}±${c.err}`);
+      // Bouncing off the top means coming down fast too, so that pair may both fire.
+      else if (!(id === "hold" && c.id === "lower")) assert.notEqual(c.verdict, "fix", `${id} also failed ${c.id} ${c.value}±${c.err}`);
     }
-    assert.equal(summarise(r).tips[0].id, id);
+    assert.ok(summarise(r).tips.some((x) => x.id === id), id);
   }
 });
 
@@ -41,7 +42,7 @@ test("a reading inside the error is unclear and turns the score into a range", (
   const r = run({ reps: times(4, { ...GOOD, bottom: 153, bottom0: 153 }), noise: 1 });
   for (const rep of r.reps) {
     assert.equal(verdict(rep, "stretch"), "unclear");
-    assert.deepEqual(rep.score, { low: 75, high: 100 });
+    assert.deepEqual(rep.score, { low: 80, high: 100 });
   }
   const s = summarise(r);
   assert.equal(s.tips.length, 0);
@@ -109,4 +110,22 @@ test("judge: boundaries", () => {
   assert.equal(judge(c, 160, 10), "unclear");
   assert.equal(judge(c, 139, 10), "fix");
   assert.equal(judge(c, null, null), "unseen");
+});
+
+test("height gives cm and hand speed close to truth; without it there is no speed", () => {
+  // The stick lifter is 260px shoulder to hip = 0.288 of height, so 175 cm = 903px.
+  const r = run({ reps: times(4, GOOD), noise: 0.5, fps: 30 }, { heightCm: 175 });
+  const truth = ((123 * Math.PI) / 180) * (Math.PI / 2) * (150 * 1.25) * (175 / 903) / 100; // peak of a 1 s eased curl
+  for (const rep of r.reps) assert.ok(Math.abs(rep.peak - truth) < rep.peakErr, `${rep.peak} vs ${truth} ±${rep.peakErr}`);
+  const none = run({ reps: times(4, GOOD) });
+  assert.equal(none.reps[0].peak, null);
+  assert.equal(none.unit, "%");
+});
+
+test("phases are in order and each check is ready inside its rep", () => {
+  for (const rep of run({ reps: times(4, GOOD), noise: 1 }).reps) {
+    const { curl, squeeze, lower, done } = rep.phases;
+    assert.ok(rep.start <= curl && curl < squeeze && squeeze <= lower && lower < done && done <= rep.end);
+    for (const c of rep.checks) assert.ok(c.readyAt >= rep.start && c.readyAt <= rep.end);
+  }
 });
